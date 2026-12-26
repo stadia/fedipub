@@ -166,11 +166,25 @@ RSpec.describe Fedipub::Utils::JsonRequest do
       end
     end
 
+    context 'when GETting' do
+      let(:request) { described_class.instance.send :build_request, method: :get, url: 'https://fedipub.dev/actor' }
+
+      it 'applies connection (5s) and GET response (10s) timeouts' do
+        expect(request.options.open_timeout).to eq(5)
+        expect(request.options.timeout).to eq(10)
+      end
+    end
+
     context 'when POSTing' do
       let(:request) { described_class.instance.send :build_request, method: :post, url: 'https://fedipub.dev/inbox', message: 'test' }
 
       it 'sets correct method' do
         expect(request.http_method).to eq :post
+      end
+
+      it 'applies connection (5s) and POST response (20s) timeouts' do
+        expect(request.options.open_timeout).to eq(5)
+        expect(request.options.timeout).to eq(20)
       end
 
       it 'sets correct URL' do
@@ -219,6 +233,34 @@ RSpec.describe Fedipub::Utils::JsonRequest do
       it 'adds params to request' do
         expect(request.params['q']).to eq 'test'
       end
+    end
+  end
+
+  describe '.json_ld_document_loader' do
+    around { |example| VCR.turned_off { example.run } }
+
+    it 'fetches remote HTTP contexts through JsonRequest and yields a RemoteDocument' do
+      context_url = 'https://context.example/v1.jsonld'
+      body = '{"@context":{"foo":"https://context.example/foo"}}'
+      stub_request(:get, context_url).to_return(
+        status:  200,
+        body:    body,
+        headers: { 'Content-Type' => 'application/ld+json; charset=utf-8' }
+      )
+
+      loaded = nil
+      described_class.json_ld_document_loader(context_url) { |doc| loaded = doc }
+
+      expect(loaded).to be_a(JSON::LD::API::RemoteDocument)
+      expect(loaded.document).to eq(body)
+      expect(loaded.contentType).to eq('application/ld+json')
+    end
+
+    it 'raises Faraday::Error when a remote context server times out' do
+      context_url = 'https://slow.example/v1.jsonld'
+      stub_request(:get, context_url).to_timeout
+
+      expect { described_class.json_ld_document_loader(context_url) }.to raise_error(Faraday::Error)
     end
   end
 end

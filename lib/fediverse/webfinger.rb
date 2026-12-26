@@ -60,17 +60,15 @@ module Fediverse
       # @param username [String]
       # @param domain [String]
       #
-      # @return [String, nil] Federation URL if found
+      # @return [String] Federation URL
+      # @raise [ActiveRecord::RecordNotFound] when the WebFinger response is invalid or has no ActivityPub link
       def webfinger(username, domain)
-        json = webfinger_response(username, domain)
-        unless json.is_a?(Hash)
-          Fedipub.logger.debug { "Invalid WebFinger payload for #{username}@#{domain}: #{json.inspect}" }
-          raise ActiveRecord::RecordNotFound
-        end
+        links = webfinger_links(webfinger_response(username, domain), "#{username}@#{domain}")
+        link = links.find { |l| activitypub_link?(l) }
+        href = link['href'] if link
+        return href if valid_actor_id?(href)
 
-        link = Array(json['links']).find { |l| Mime::Type.lookup(l['type']).to_sym == :activitypub }
-
-        link['href'] if link
+        raise ActiveRecord::RecordNotFound, "No ActivityPub link in WebFinger payload for #{username}@#{domain}"
       end
 
       # Returns remote follow link template, or complete link if actor_url is provided
@@ -79,21 +77,17 @@ module Fediverse
       # @param domain [String]
       # @param actor_url [String] Optional Federation URL to provide when known
       #
-      # @return [String] The URL to use as follow URL
+      # @return [String, nil] The URL to use as follow URL
       def remote_follow_url(username, domain, actor_url: nil)
-        json = webfinger_response(username, domain)
-        unless json.is_a?(Hash)
-          Fedipub.logger.debug { "Invalid remote follow payload for #{username}@#{domain}: #{json.inspect}" }
-          raise ActiveRecord::RecordNotFound
-        end
-
-        link = Array(json['links']).find { |l| l['rel'] == 'http://ostatus.org/schema/1.0/subscribe' }
-        return nil if link&.dig('template').nil?
+        links = webfinger_links(webfinger_response(username, domain), "#{username}@#{domain}")
+        link = links.find { |l| l['rel'] == 'http://ostatus.org/schema/1.0/subscribe' }
+        template = link['template'] if link
+        return nil unless template.is_a?(String) && template.valid_encoding? && template.present?
 
         if actor_url
-          link['template'].gsub('{uri}', CGI.escape(actor_url))
+          template.gsub('{uri}', CGI.escape(actor_url))
         else
-          link['template']
+          template
         end
       end
 
@@ -122,28 +116,138 @@ module Fediverse
       # @return [Fedipub::Actor]
       # @raise [ActiveRecord::RecordNotFound] when the payload is not a valid actor document
       def webfinger_to_actor(data)
-        unless data.is_a?(Hash) && data['id'].present?
+        unless data.is_a?(Hash) && valid_actor_id?(data['id'])
           Fedipub.logger.debug { "Invalid actor payload: #{data.inspect}" }
-          raise ActiveRecord::RecordNotFound
+          raise ActiveRecord::RecordNotFound, "Invalid actor payload (#{data.class})"
         end
+        raise ActiveRecord::RecordNotFound, "Invalid UTF-8 in actor payload for #{data['id']}" unless valid_utf8?(data)
 
         data = data.clone
         id = data.delete('id')
         endpoints = data.delete('endpoints')
+        public_key = data.delete('publicKey')
         Fedipub::Actor.new federated_url:    id,
                            username:         data.delete('preferredUsername'),
                            actor_type:       data.delete('type'),
                            name:             data.delete('name'),
-                           server:           server_and_port(id),
+                           server:           actor_server(id),
                            inbox_url:        data.delete('inbox'),
                            outbox_url:       data.delete('outbox'),
                            followers_url:    data.delete('followers'),
                            followings_url:   data.delete('following'),
                            profile_url:      data.delete('url'),
-                           shared_inbox_url: endpoints&.dig('sharedInbox'),
-                           public_key:       data.delete('publicKey')&.dig('publicKeyPem'),
+                           shared_inbox_url: extract_shared_inbox(endpoints, id),
+                           public_key:       extract_public_key(public_key, id),
                            extensions:       data.except('@context'),
                            local:            false
+      end
+
+      #: (Object, String) -> Array[Hash[Object, Object]]
+      def webfinger_links(json, label)
+        unless json.is_a?(Hash)
+          Fedipub.logger.debug { "Invalid WebFinger payload for #{label}: #{json.inspect}" }
+          raise ActiveRecord::RecordNotFound, "Invalid WebFinger payload for #{label}"
+        end
+
+        links = json['links']
+        return [] unless links.is_a?(Array)
+
+        links.grep(Hash)
+      end
+
+      #: (Hash[Object, Object]) -> bool
+      def activitypub_link?(link)
+        type = link['type']
+        return false unless valid_actor_id?(type)
+
+        Mime::Type.lookup(type)&.to_sym == :activitypub
+      end
+
+      #: (Object) -> bool
+      def valid_utf8?(value)
+        case value
+        when String
+          valid_utf8_string?(value)
+        when Array
+          value.all? { |item| valid_utf8?(item) }
+        when Hash
+          value.all? { |key, val| valid_utf8?(key) && valid_utf8?(val) }
+        else
+          true
+        end
+      end
+
+      #: (Object) -> bool
+      def valid_utf8_string?(value)
+        return false unless value.is_a?(String)
+        return value.valid_encoding? if value.encoding == Encoding::UTF_8
+        return true if value.ascii_only?
+
+        value.encode(Encoding::UTF_8)
+        true
+      rescue EncodingError
+        false
+      end
+
+      #: (Object) -> bool
+      def valid_actor_id?(id)
+        valid_utf8_string?(id) && id.present?
+      end
+
+      #: (String) -> String?
+      def actor_server(id)
+        server_and_port(id)
+      rescue URI::Error => e
+        raise ActiveRecord::RecordNotFound, "Invalid actor id #{id.inspect}: #{e.message}"
+      end
+
+      #: (Object, String) -> String?
+      def extract_shared_inbox(endpoints, id)
+        return nil if endpoints.nil?
+        raise ActiveRecord::RecordNotFound, "Invalid actor endpoints (#{endpoints.class}) for #{id}" unless endpoints.is_a?(Hash)
+
+        shared_inbox = endpoints['sharedInbox']
+        return nil if shared_inbox.nil?
+        raise ActiveRecord::RecordNotFound, "Invalid actor sharedInbox (#{shared_inbox.class}) for #{id}" unless shared_inbox.is_a?(String) && shared_inbox.valid_encoding?
+
+        shared_inbox
+      end
+
+      #: (Object, String) -> String?
+      def extract_public_key(public_key, id)
+        case public_key
+        when nil
+          nil
+        when Hash
+          extract_public_key_pem(public_key, id)
+        when Array
+          extract_public_key_from_array(public_key, id)
+        else
+          raise ActiveRecord::RecordNotFound, "Invalid actor publicKey (#{public_key.class}) for #{id}"
+        end
+      end
+
+      #: (Array[Object], String) -> String?
+      def extract_public_key_from_array(entries, id)
+        hashes = entries.map do |item|
+          raise ActiveRecord::RecordNotFound, "Invalid actor publicKey array for #{id}" unless item.is_a?(Hash)
+
+          item
+        end
+
+        entry = hashes.find { |item| !item['publicKeyPem'].nil? }
+        return nil unless entry
+
+        extract_public_key_pem(entry, id)
+      end
+
+      #: (Hash[Object, Object], String) -> String?
+      def extract_public_key_pem(entry, id)
+        pem = entry['publicKeyPem']
+        return nil if pem.nil?
+        raise ActiveRecord::RecordNotFound, "Invalid actor publicKeyPem (#{pem.class}) for #{id}" unless pem.is_a?(String) && pem.valid_encoding?
+
+        pem
       end
 
       # Makes a GET request (signed as the application actor) and returns a +Hash+ from the parsed body

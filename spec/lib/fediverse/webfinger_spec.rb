@@ -148,6 +148,26 @@ module Fediverse
         end.to raise_error ActiveRecord::RecordNotFound
       end
 
+      [
+        {},
+        { 'links' => 'x' },
+        { 'links' => [1] },
+        { 'links' => [{}] },
+        { 'links' => [{ 'type' => 'application/activity+json' }] },
+      ].each do |malformed_payload|
+        it "raises RecordNotFound for malformed WebFinger payload #{malformed_payload.inspect}" do
+          allow(described_class).to receive(:webfinger_response).and_return(malformed_payload)
+
+          expect { described_class.webfinger('mtancoigne', 'mamot.fr') }.to raise_error(ActiveRecord::RecordNotFound)
+        end
+
+        it "returns nil from remote_follow_url for malformed WebFinger payload #{malformed_payload.inspect}" do
+          allow(described_class).to receive(:webfinger_response).and_return(malformed_payload)
+
+          expect(described_class.remote_follow_url('mtancoigne', 'mamot.fr')).to be_nil
+        end
+      end
+
       it 'fetches remote follow URL template' do
         VCR.use_cassette 'fediverse/webfinger/webfinger_get_200' do
           expect(described_class.remote_follow_url('mtancoigne', 'mamot.fr')).to eq 'https://mamot.fr/authorize_interaction?uri={uri}'
@@ -243,6 +263,89 @@ module Fediverse
         expect do
           described_class.fetch_actor_url('https://example.com/users/jdoe')
         end.to raise_error ActiveRecord::RecordNotFound
+      end
+
+      it 'raises RecordNotFound when publicKey is a string' do
+        allow(described_class).to receive(:get_json).and_return(
+          'id' => 'https://example.com/users/jdoe', 'type' => 'Person', 'publicKey' => 'https://example.com/users/jdoe#main-key'
+        )
+
+        expect { described_class.fetch_actor_url('https://example.com/users/jdoe') }
+          .to raise_error(ActiveRecord::RecordNotFound, /publicKey/)
+      end
+
+      it 'raises RecordNotFound when publicKey is an array with non-hash elements' do
+        allow(described_class).to receive(:get_json).and_return(
+          'id' => 'https://example.com/users/jdoe', 'type' => 'Person', 'publicKey' => [1]
+        )
+
+        expect { described_class.fetch_actor_url('https://example.com/users/jdoe') }
+          .to raise_error(ActiveRecord::RecordNotFound, /publicKey/)
+      end
+
+      it 'extracts publicKeyPem from a publicKey array of key hashes' do
+        allow(described_class).to receive(:get_json).and_return(
+          'id'        => 'https://example.com/users/jdoe',
+          'type'      => 'Person',
+          'publicKey' => [
+            { 'id' => 'https://example.com/users/jdoe#ed25519', 'publicKeyMultibase' => 'z123' },
+            { 'id' => 'https://example.com/users/jdoe#main-key', 'publicKeyPem' => 'PEM-KEY' },
+          ]
+        )
+
+        expect(described_class.fetch_actor_url('https://example.com/users/jdoe').public_key).to eq('PEM-KEY')
+      end
+
+      it 'raises RecordNotFound when publicKeyPem is not a valid string' do
+        [
+          { 'publicKeyPem' => 123 },
+          { 'publicKeyPem' => "PEM\xFF".b },
+          [{ 'id' => 'https://example.com/users/jdoe#main-key', 'publicKeyPem' => 123 }],
+        ].each do |bad_key|
+          allow(described_class).to receive(:get_json).and_return(
+            'id' => 'https://example.com/users/jdoe', 'type' => 'Person', 'publicKey' => bad_key
+          )
+
+          expect { described_class.fetch_actor_url('https://example.com/users/jdoe') }
+            .to raise_error(ActiveRecord::RecordNotFound)
+        end
+      end
+
+      it 'raises RecordNotFound when endpoints or sharedInbox is invalid' do
+        [
+          'https://example.com/inbox',
+          { 'sharedInbox' => 123 },
+          { 'sharedInbox' => "https://example.com/\xFF".b },
+        ].each do |bad_endpoints|
+          allow(described_class).to receive(:get_json).and_return(
+            'id' => 'https://example.com/users/jdoe', 'type' => 'Person', 'endpoints' => bad_endpoints
+          )
+
+          expect { described_class.fetch_actor_url('https://example.com/users/jdoe') }
+            .to raise_error(ActiveRecord::RecordNotFound)
+        end
+      end
+
+      it 'raises RecordNotFound when id is invalid' do
+        ['http://bad uri', 123, '', "https://example.com/\xFF".b].each do |bad_id|
+          allow(described_class).to receive(:get_json).and_return('id' => bad_id, 'type' => 'Person')
+
+          expect { described_class.fetch_actor_url('https://example.com/users/jdoe') }
+            .to raise_error(ActiveRecord::RecordNotFound)
+        end
+      end
+
+      %w[preferredUsername summary inbox].each do |field|
+        it "raises RecordNotFound when #{field} contains invalid UTF-8" do
+          allow(described_class).to receive(:get_json).and_return(
+            'id'   => 'https://example.com/users/jdoe',
+            'type' => 'Person',
+            field  => "bad\xFF".b
+          )
+
+          expect { described_class.fetch_actor_url('https://example.com/users/jdoe') }
+            .to raise_error(ActiveRecord::RecordNotFound, /UTF-8/)
+        end
       end
     end
 

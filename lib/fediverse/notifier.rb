@@ -138,6 +138,11 @@ module Fediverse
           collection_to_actors(actor_url, max_depth: max_depth - 1)
         end
         .flatten
+      rescue Faraday::Error => e
+        raise Fedipub::TemporaryDeliveryError.new(
+          "Failed to fetch collection #{url}: #{e.class} #{e.message}",
+          response_code: nil, inbox_url: url
+        )
       rescue Fedipub::Errors::NotACollection, URI::InvalidURIError, Fedipub::Errors::UnhandledResponseStatus
         []
       end

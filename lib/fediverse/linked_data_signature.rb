@@ -69,7 +69,7 @@ module Fediverse
       end
 
       def normalize(document)
-        JSON::LD::API.toRdf(document).map(&:to_s).sort.join
+        JSON::LD::API.toRdf(document, documentLoader: Fedipub::Utils::JsonRequest.method(:json_ld_document_loader)).map(&:to_s).sort.join
       end
     end
   end

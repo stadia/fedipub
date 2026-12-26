@@ -2,6 +2,7 @@
 # rbs_inline: enabled
 
 require 'faraday'
+require 'json/ld'
 require 'fediverse/signature'
 
 module Fedipub
@@ -14,11 +15,14 @@ module Fedipub
 
       MAX_REDIRECTS = 5
       REDIRECT_STATUSES = [301, 302, 303, 307, 308].freeze
+      OPEN_TIMEOUT = 5
+      GET_TIMEOUT = 10
+      POST_TIMEOUT = 20
 
       class << self
         extend Forwardable
 
-        def_delegators :instance, :get_json, :get, :post
+        def_delegators :instance, :get_json, :get, :post, :json_ld_document_loader
       end
 
       # Makes a GET request and returns a +Hash+ from the parsed body
@@ -51,6 +55,17 @@ module Fedipub
         execute_request method: :post, url: url, headers: headers, message: message, from: from
       end
 
+      # Custom JSON-LD document loader that fetches remote HTTP(S) contexts through +JsonRequest+
+      # so they honor +OPEN_TIMEOUT+ and +GET_TIMEOUT+ instead of RDF::Util::File's 60,000s default.
+      def json_ld_document_loader(url, **options, &block)
+        url_string = url.to_s
+        return JSON::LD::API.documentLoader(url, **options, &block) unless url_string.match?(%r{\Ahttps?://}i)
+
+        response = fetch_json_ld_context(url_string, options)
+        remote_doc = build_json_ld_document(url_string, response)
+        block ? yield(remote_doc) : remote_doc
+      end
+
       private
 
       # Follows redirects for GETs only, signing the request again for each new target: signatures cover the target URI.
@@ -81,24 +96,52 @@ module Fedipub
         connection.builder.build_response(connection, Fediverse::Signature.sign(sender: from, request: build.call, legacy_signature: true))
       end
 
-      def build_request(method:, url:, params: {}, headers: {}, message: nil) # rubocop:todo Metrics/AbcSize
+      def build_request(method:, url:, params: {}, headers: {}, message: nil)
         # The query string stays in the URL, where the flat params encoder keeps repeated keys (`?tag=a&tag=b`)
         # intact, as they are part of the resource identifier.
         connection.build_request(method) do |req|
           req.url URI(url)
           req.body = message
           req.params.update(params)
-          req.headers = {
-            'Content-Type'     => Mime[:activitypub].to_s,
-            'Accept'           => [Mime[:activitypub].to_s, Mime[:activitypub].send(:synonyms), "#{Mime[:json]};q=0.5"].flatten.join(', '),
-            'User-Agent'       => req.headers['User-Agent'] || "Fedipub/#{Fedipub::VERSION}",
-            'Accept-Signature' => 'sig1=()',
-          }.compact.merge(headers)
+          apply_timeouts(req, method)
+          req.headers = default_headers(req).merge(headers)
         end
       end
 
+      def apply_timeouts(req, method)
+        req.options.open_timeout = OPEN_TIMEOUT
+        req.options.timeout = method == :post ? POST_TIMEOUT : GET_TIMEOUT
+      end
+
+      def fetch_json_ld_context(url, options)
+        accept = options[:headers].is_a?(Hash) ? options[:headers]['Accept'] : nil
+        headers = { 'Accept' => accept || 'application/ld+json, application/json;q=0.9' }
+        response = execute_request(method: :get, url: url, headers: headers)
+        raise IOError, "<#{url}>: #{response.status}" unless response.status.between?(200, 299)
+
+        response
+      end
+
+      def build_json_ld_document(url, response)
+        content_type = response.headers['content-type'].to_s.split(';').first&.strip.presence || 'application/ld+json'
+        JSON::LD::API::RemoteDocument.new(
+          response.body,
+          documentUrl: response.env&.url&.to_s || url,
+          contentType: content_type
+        )
+      end
+
+      def default_headers(req)
+        {
+          'Content-Type'     => Mime[:activitypub].to_s,
+          'Accept'           => [Mime[:activitypub].to_s, Mime[:activitypub].send(:synonyms), "#{Mime[:json]};q=0.5"].flatten.join(', '),
+          'User-Agent'       => req.headers['User-Agent'] || "Fedipub/#{Fedipub::VERSION}",
+          'Accept-Signature' => 'sig1=()',
+        }.compact
+      end
+
       def connection
-        @connection ||= Faraday.new(request: { params_encoder: Faraday::FlatParamsEncoder }) do |faraday|
+        @connection ||= Faraday.new(request: { open_timeout: OPEN_TIMEOUT, timeout: GET_TIMEOUT, params_encoder: Faraday::FlatParamsEncoder }) do |faraday|
           faraday.adapter Faraday.default_adapter
         end
       end

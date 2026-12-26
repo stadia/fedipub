@@ -4,7 +4,7 @@ module Fediverse
       # Errors that can happen while fetching a remote signer; they mean the signature can't be verified.
       # (A method rather than a constant, so this file can be required before Rails is loaded.)
       def sender_fetch_errors
-        [ActiveRecord::RecordNotFound, ActiveRecord::RecordInvalid, Faraday::Error, JSON::ParserError, URI::InvalidURIError]
+        [ActiveRecord::RecordNotFound, ActiveRecord::RecordInvalid, ActiveRecord::RecordNotUnique, Faraday::Error, JSON::ParserError, URI::Error]
       end
 
       def sign(sender:, request:, legacy_signature: false)
@@ -66,7 +66,7 @@ module Fediverse
           refreshed = sender.sync!
           raise Fedipub::Errors::BadSignature, "Signer #{sender.federated_url} is gone" if !refreshed && sender.tombstoned?
         ensure
-          sender.touch # rubocop:disable Rails/SkipsModelValidations
+          touch_sender(sender)
         end
         raise Fedipub::Errors::BadSignature, "Actor #{sender.federated_url} has no public key" if sender.public_key.blank?
 
@@ -83,6 +83,14 @@ module Fediverse
         content = body.read
         body.rewind
         content.present?
+      end
+
+      private
+
+      def touch_sender(sender)
+        sender.touch # rubocop:disable Rails/SkipsModelValidations
+      rescue StandardError => e
+        Fedipub.logger.warn { "[Signature] Failed to touch #{sender.federated_url}: #{e.class}: #{e.message}" }
       end
     end
   end

@@ -369,6 +369,92 @@ RSpec.describe 'Inbox HTTP Signature Verification', type: :request do
         expect(response).to have_http_status(:unauthorized)
       end
     end
+
+    context 'when remote lookups fail or time out' do
+      let(:remote_signer_url) { 'https://slow.example/users/alice' }
+
+      def remote_signature_headers(body)
+        base_signature_headers(body).merge(
+          'Signature' => %(keyId="#{remote_signer_url}#main-key",algorithm="rsa-sha256",headers="(request-target) host date digest",signature="invalid")
+        )
+      end
+
+      it 'returns 401 when signer lookup times out' do
+        allow(Fedipub::Utils::JsonRequest).to receive(:get_json).with(remote_signer_url, anything).and_raise(Faraday::TimeoutError, 'execution expired')
+
+        post inbox_path, params: payload, headers: remote_signature_headers(payload)
+
+        expect(response).to have_http_status(:unauthorized)
+      end
+
+      [
+        { 'id' => 'https://slow.example/users/alice', 'type' => 'Person', 'publicKey' => [1] },
+        { 'id' => 'https://slow.example/users/alice', 'type' => 'Person', 'publicKey' => 'https://slow.example/users/alice#main-key' },
+        { 'id' => 'https://slow.example/users/alice', 'type' => 'Person', 'endpoints' => 'https://slow.example/inbox' },
+        { 'id' => 'https://slow.example/users/alice', 'type' => 'Person', 'preferredUsername' => "alice\xFF".b },
+        { 'id' => 'https://slow.example/users/alice', 'type' => 'Person', 'summary' => "bio\xFF".b },
+        { 'id' => 'https://slow.example/users/alice', 'type' => 'Person', 'inbox' => "https://slow.example/\xFF".b },
+      ].each do |malformed_actor|
+        it "returns 401 instead of 500 for malformed signer payload #{malformed_actor.except('id', 'type').keys.join(',')}" do
+          allow(Fedipub::Utils::JsonRequest).to receive(:get_json).with(remote_signer_url, anything).and_return(malformed_actor)
+
+          post inbox_path, params: payload, headers: remote_signature_headers(payload)
+
+          expect(response).to have_http_status(:unauthorized)
+        end
+      end
+
+      it 'returns 401 instead of 500 when signer lookup raises RecordNotUnique' do
+        allow(Fedipub::Actor).to receive(:find_or_create_by_federation_url).with(remote_signer_url).and_raise(ActiveRecord::RecordNotUnique)
+
+        post inbox_path, params: payload, headers: remote_signature_headers(payload)
+
+        expect(response).to have_http_status(:unauthorized)
+      end
+
+      %w[Create Like].each do |activity_type|
+        it "returns 503 without recording the activity when object dereference times out for #{activity_type}" do
+          signing_actor = FactoryBot.create(:user).fedipub_actor
+          path = inbox_path
+          object_url = 'https://slow.example/notes/1'
+          activity_id = "https://remote.example/activities/#{activity_type.downcase}-timeout-1"
+          activity_payload = {
+            '@context' => 'https://www.w3.org/ns/activitystreams',
+            'id'       => activity_id,
+            'type'     => activity_type,
+            'actor'    => signing_actor.federated_url,
+            'object'   => object_url,
+          }.to_json
+          allow(Fedipub::Actor).to receive(:find_or_create_by_federation_url).with(signing_actor.federated_url).and_return(signing_actor)
+          allow(Fedipub::Utils::JsonRequest).to receive(:get_json).with(object_url).and_raise(Faraday::TimeoutError, 'execution expired')
+
+          post path, params: activity_payload, headers: signature_headers_for(signing_actor, activity_payload)
+
+          expect(response).to have_http_status(:service_unavailable)
+          expect(Fedipub::Activity.find_by(federated_url: activity_id)).to be_nil
+        end
+      end
+
+      it 'uses JsonRequest timeouts for remote JSON-LD @context fetches and falls back on timeout' do
+        signing_actor = FactoryBot.create(:user).fedipub_actor
+        context_url = 'https://slow.example/context.jsonld'
+        activity_payload = {
+          '@context' => context_url,
+          'id'       => 'https://remote.example/activities/context-timeout-1',
+          'type'     => 'Follow',
+          'actor'    => signing_actor.federated_url,
+          'object'   => actor.federated_url,
+        }.to_json
+        allow(Fedipub::Actor).to receive(:find_or_create_by_federation_url).with(signing_actor.federated_url).and_return(signing_actor)
+        allow(Fedipub::Utils::JsonRequest).to receive(:json_ld_document_loader).with(context_url, anything).and_raise(Faraday::TimeoutError, 'execution expired')
+        allow(Fediverse::Inbox).to receive_messages(dispatch_request: true, maybe_forward: nil)
+
+        post inbox_path, params: activity_payload, headers: signature_headers_for(signing_actor, activity_payload)
+
+        expect(response).to have_http_status(:created)
+        expect(Fedipub::Utils::JsonRequest).to have_received(:json_ld_document_loader).with(context_url, anything)
+      end
+    end
   end
 
   context 'when verify_signatures is true' do

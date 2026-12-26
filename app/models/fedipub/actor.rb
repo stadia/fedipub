@@ -60,7 +60,7 @@ module Fedipub
     scope :tombstoned, -> { where.not(tombstoned_at: nil) }
     scope :not_tombstoned, -> { where(tombstoned_at: nil) }
 
-    after_create -> { FetchNodeinfoJob.perform_later(server) }, unless: :local?
+    after_create :enqueue_fetch_nodeinfo, unless: :local?
 
     on_fedipub_delete_requested -> { tombstone! }
     on_fedipub_undelete_requested -> { untombstone! }
@@ -296,6 +296,18 @@ module Fedipub
         actor.save! unless actor.local?
 
         actor
+      rescue ActiveRecord::RecordNotUnique, ActiveRecord::RecordInvalid
+        find_by_existing_federation_url(actor&.federated_url, url) || raise
+      end
+
+      #: (String?, String?) -> Fedipub::Actor?
+      def find_by_existing_federation_url(canonical_url, requested_url)
+        [canonical_url, requested_url].compact_blank.uniq.each do |candidate|
+          actor = find_by(federated_url: candidate)
+          return actor if actor
+        end
+
+        nil
       end
 
       # Find or create actor from a given actor hash or actor id (actor's URL)
@@ -392,6 +404,13 @@ module Fedipub
                      end,
         public_key:  rsa_key.public_key.to_pem,
       }
+    end
+
+    #: () -> void
+    def enqueue_fetch_nodeinfo
+      FetchNodeinfoJob.perform_later(server)
+    rescue StandardError => e
+      Fedipub.logger.warn { "Failed to enqueue FetchNodeinfoJob for #{server}: #{e.class}: #{e.message}" }
     end
 
     #: () -> bool

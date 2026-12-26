@@ -200,6 +200,24 @@ module Fediverse
 
         expect(described_class.send(:collection_to_actors, 'https://example.com/collection')).to eq([])
       end
+
+      it 'raises TemporaryDeliveryError when fetching a collection times out on a subsequent page' do
+        collection_url = 'https://example.com/collection'
+        page1_url = 'https://example.com/collection?page=1'
+        page2_url = 'https://example.com/collection?page=2'
+
+        allow(Fedipub::Utils::JsonRequest).to receive(:get_json).with(collection_url).and_return(
+          '@context' => 'https://www.w3.org/ns/activitystreams', 'id' => collection_url, 'type' => 'OrderedCollection', 'first' => page1_url
+        )
+        allow(Fedipub::Utils::JsonRequest).to receive(:get_json).with(page1_url).and_return(
+          '@context' => 'https://www.w3.org/ns/activitystreams', 'id' => page1_url, 'type' => 'OrderedCollectionPage', 'orderedItems' => [distant_target_actor.federated_url], 'next' => page2_url
+        )
+        allow(Fedipub::Utils::JsonRequest).to receive(:get_json).with(page2_url).and_raise(Faraday::TimeoutError, 'execution expired')
+
+        expect do
+          described_class.send(:collection_to_actors, collection_url)
+        end.to raise_error(Fedipub::TemporaryDeliveryError, /Faraday::TimeoutError/)
+      end
     end
 
     describe '#post_to_inbox' do
