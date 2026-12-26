@@ -26,14 +26,14 @@ module Fediverse
         return unless json.is_a?(Hash)
 
         compact_json_ld(json)
-      rescue JSON::ParserError, Fedipub::Errors::UnhandledResponseStatus, Faraday::Error, URI::Error => e
+      rescue JSON::ParserError, Fedipub::Errors::UnhandledResponseStatus, URI::Error => e
         Fedipub.logger.warn { "Failed to dereference #{id}: #{e.class}: #{e.message}" }
         nil
       end
 
       #: (Hash[String, Object]) -> Hash[String, Object]
       def compact_json_ld(json)
-        JSON::LD::API.compact(json, json['@context'])
+        JSON::LD::API.compact(json, json['@context'], documentLoader: Fedipub::Utils::JsonRequest.method(:json_ld_document_loader))
       rescue JSON::LD::JsonLdError => e
         Fedipub.logger.warn { "Unable to compact JSON-LD for #{json['id'] || 'unknown object'}: #{e.class} #{e.message}" }
         json

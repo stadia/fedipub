@@ -8,7 +8,17 @@ module Fedipub
       module InboxPayload
         extend ActiveSupport::Concern
 
+        included do
+          rescue_from Faraday::Error, with: :remote_request_failed
+        end
+
         private
+
+        def remote_request_failed(error)
+          skip_authorization
+          Fedipub.logger.warn { "[Inbox] Remote request failed: #{error.class}: #{error.message}" }
+          head :service_unavailable
+        end
 
         def skip_unknown_actor_delete!
           return unless supported_inbox_content_type?
@@ -103,7 +113,7 @@ module Fedipub
         end
 
         def compact_payload(payload)
-          JSON::LD::API.compact(payload, payload['@context'])
+          JSON::LD::API.compact(payload, payload['@context'], documentLoader: Fedipub::Utils::JsonRequest.method(:json_ld_document_loader))
         rescue JSON::LD::JsonLdError => e
           Fedipub.logger.warn { "Unable to compact inbox payload #{payload['id'] || '(no id)'}: #{e.class} #{e.message}" }
           payload

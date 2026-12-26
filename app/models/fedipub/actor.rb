@@ -296,8 +296,18 @@ module Fedipub
         actor.save! unless actor.local?
 
         actor
-      rescue ActiveRecord::RecordNotUnique
-        find_by(federated_url: actor&.federated_url || url) || raise
+      rescue ActiveRecord::RecordNotUnique, ActiveRecord::RecordInvalid
+        find_by_existing_federation_url(actor&.federated_url, url) || raise
+      end
+
+      #: (String?, String?) -> Fedipub::Actor?
+      def find_by_existing_federation_url(canonical_url, requested_url)
+        [canonical_url, requested_url].compact_blank.uniq.each do |candidate|
+          actor = find_by(federated_url: candidate)
+          return actor if actor
+        end
+
+        nil
       end
 
       # Find or create actor from a given actor hash or actor id (actor's URL)

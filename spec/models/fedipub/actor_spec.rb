@@ -275,14 +275,47 @@ module Fedipub
         expect(Fediverse::Webfinger).not_to have_received(:fetch_actor_url)
       end
 
-      it 'returns the existing actor when a concurrent save raises RecordNotUnique' do
-        existing = FactoryBot.create :distant_actor
-        duplicate = FactoryBot.build :distant_actor, federated_url: existing.federated_url
+      it 'returns the existing actor when a concurrent commit triggers uniqueness RecordInvalid' do
+        url = 'https://concurrent.example/users/alice'
+        duplicate = FactoryBot.build :distant_actor, federated_url: url
+        existing = nil
 
-        allow(described_class).to receive(:find_by_federation_url).with(existing.federated_url).and_return(duplicate)
+        allow(described_class).to receive(:find_by_federation_url).with(url) do
+          existing = FactoryBot.create :distant_actor, federated_url: url
+          duplicate
+        end
+
+        expect(described_class.find_or_create_by_federation_url(url)).to eq(existing)
+      end
+
+      it 're-raises RecordInvalid when the actor is genuinely invalid and not in the DB' do
+        url = 'https://invalid.example/users/alice'
+        invalid_actor = FactoryBot.build :distant_actor, federated_url: url, username: nil
+        allow(described_class).to receive(:find_by_federation_url).with(url).and_return(invalid_actor)
+
+        expect { described_class.find_or_create_by_federation_url(url) }.to raise_error(ActiveRecord::RecordInvalid)
+      end
+
+      it 'returns the existing actor by canonical id when RecordNotUnique happens after a redirect' do
+        requested_url = 'https://old.example/users/alice'
+        canonical_url = 'https://new.example/users/alice'
+        existing = FactoryBot.create :distant_actor, federated_url: canonical_url
+        duplicate = FactoryBot.build :distant_actor, federated_url: canonical_url
+
+        allow(described_class).to receive(:find_by_federation_url).with(requested_url).and_return(duplicate)
         allow(duplicate).to receive(:save!).and_raise(ActiveRecord::RecordNotUnique)
 
-        expect(described_class.find_or_create_by_federation_url(existing.federated_url)).to eq(existing)
+        expect(described_class.find_or_create_by_federation_url(requested_url)).to eq(existing)
+      end
+
+      it 're-raises RecordNotUnique when no matching actor exists in the DB' do
+        url = 'https://race.example/users/alice'
+        duplicate = FactoryBot.build :distant_actor, federated_url: url
+
+        allow(described_class).to receive(:find_by_federation_url).with(url).and_return(duplicate)
+        allow(duplicate).to receive(:save!).and_raise(ActiveRecord::RecordNotUnique)
+
+        expect { described_class.find_or_create_by_federation_url(url) }.to raise_error(ActiveRecord::RecordNotUnique)
       end
     end
 

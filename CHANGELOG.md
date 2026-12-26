@@ -61,18 +61,23 @@ Breaking changes should be prefixed by `[**BREAKING**]` (without the quotes), to
 ### Fixed
 
 - [#41](https://github.com/stadia/fedipub/issues/41) - Hardened remote signer lookup and refresh paths so malformed
-  actor documents, concurrent creation races, nodeinfo job enqueue failures, and cooldown `touch` errors no longer leak
-  as 500s during HTTP signature verification:
-  - `Fediverse::Webfinger.webfinger_to_actor` validates `id`, `endpoints`, and `publicKey` (supporting `publicKey`
-    arrays of key objects) and raises `ActiveRecord::RecordNotFound` on invalid types
-  - `Fedipub::Actor.find_or_create_by_federation_url` retries `find_by` on `ActiveRecord::RecordNotUnique`, and
-    `Fediverse::Signature.sender_fetch_errors` includes `ActiveRecord::RecordNotUnique` and `URI::Error`
+  actor/WebFinger documents, invalid UTF-8 fields, concurrent creation races, nodeinfo job enqueue failures, and
+  cooldown `touch` errors no longer leak as 500s during HTTP signature verification:
+  - `Fediverse::Webfinger` validates actor `id`, UTF-8 across the payload, `endpoints`, `publicKey` (supporting arrays
+    of key objects), and WebFinger `links`, raising `ActiveRecord::RecordNotFound` on invalid inputs
+  - `Fedipub::Actor.find_or_create_by_federation_url` retries `find_by` on concurrent `ActiveRecord::RecordNotUnique`
+    and `ActiveRecord::RecordInvalid`, and `Fediverse::Signature.sender_fetch_errors` includes
+    `ActiveRecord::RecordNotUnique` and `URI::Error`
   - `Fedipub::Actor` rescues queue errors when enqueuing `FetchNodeinfoJob` on creation, and
     `Fediverse::Signature.refresh_stale_sender!` rescues `touch` failures so original `sync!` errors are preserved
 - [#62](https://github.com/stadia/fedipub/issues/62) - Added HTTP timeouts to `Fedipub::Utils::JsonRequest`
-  (`open_timeout: 5s`, `timeout: 10s` for GET, `20s` for POST) so unresponsive remote servers cannot stall inbox
-  requests for 60s, and rescued `Faraday::Error` / `URI::Error` in `Fediverse::Request.get` so object dereference
-  timeouts return `nil` instead of 500
+  (`open_timeout: 5s`, `timeout: 10s` for GET and JSON-LD `@context` fetches, `20s` for POST) so unresponsive remote
+  servers cannot stall inbox requests:
+  - Signer lookup timeouts return `401 Unauthorized`
+  - Inbox `object` dereference `Faraday::Error` failures return `503 Service Unavailable` without recording the
+    activity so remote servers retry
+  - Remote collection fetch `Faraday::Error` failures during delivery raise `Fedipub::TemporaryDeliveryError` so
+    `NotifyInboxJob` retries instead of dropping recipients
 - [#13](https://github.com/stadia/federails/issues/13) - `Fedipub::Actor#sync!` tombstones a distant actor whose
   server answers 410 Gone instead of raising `ActiveRecord::RecordNotFound`; `Fedipub::Maintenance::ActorsUpdater` reports it as `:tombstoned`
   - `Fediverse::Webfinger::GoneError` (an `ActiveRecord::RecordNotFound` subclass) distinguishes HTTP 410
