@@ -53,6 +53,10 @@ Breaking changes should be prefixed by `[**BREAKING**]` (without the quotes), to
 - The application actor can be fetched without a signature, advertises the FEP-844e context, and only lists FEP-2677 /
   FEP-d556 when `enable_discovery` is on
 - `Fediverse::Signature.verify_sender!` returns the actor whose key verified the request
+- [#61](https://github.com/stadia/fedipub/issues/61) - Inbox endpoints (`SharedInboxController` and
+  `ActivitiesController#create`) return `202 Accepted` before HTTP signature verification for self-`Delete` activities
+  whose actor is neither a local URL nor stored in `Fedipub::Actor`, avoiding remote signer lookups for already-gone
+  actors
 
 ### Fixed
 

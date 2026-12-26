@@ -11,6 +11,7 @@ module Fedipub
         include Fedipub::Rails::Server::InboxPayload
 
         skip_before_action :verify_request_signature!, only: :create
+        before_action :skip_unknown_actor_delete!, only: :create
         before_action :verify_http_signature!, only: :create
         before_action :set_activity, only: [:show]
 

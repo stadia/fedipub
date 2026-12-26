@@ -190,6 +190,138 @@ RSpec.describe 'Inbox HTTP Signature Verification', type: :request do
         post inbox_path, params: matching_payload, headers: headers
         expect(response).to have_http_status(:unauthorized)
       end
+
+      it 'rewinds the body so signed non-JSON and non-object JSON payloads pass digest checks and return 422' do
+        ['not-json-at-all', '[1, 2, 3]', '"hello"'].each do |invalid_body|
+          post inbox_path, params: invalid_body, headers: signature_headers_for(signing_actor, invalid_body)
+          expect(response).to have_http_status(:unprocessable_content)
+        end
+      end
+    end
+
+    context 'when receiving a Delete activity' do
+      let(:unknown_actor_url) { 'https://remote.example/users/gone' }
+
+      def delete_payload(actor_field:, object_field:, type: 'Delete')
+        {
+          '@context' => 'https://www.w3.org/ns/activitystreams',
+          'id'       => 'https://remote.example/activities/delete-1',
+          'type'     => type,
+          'actor'    => actor_field,
+          'object'   => object_field,
+        }.to_json
+      end
+
+      def signed_like_headers(key_id)
+        {
+          'Content-Type' => 'application/activity+json',
+          'Signature'    => %(keyId="#{key_id}",algorithm="rsa-sha256",headers="(request-target) host date",signature="invalid"),
+        }
+      end
+
+      it 'returns 202 without remote lookup or DB writes for an unknown actor self-Delete' do
+        allow(Fediverse::Webfinger).to receive(:fetch_actor_url)
+        allow(Fediverse::Signature).to receive(:verify_sender!)
+        path = inbox_path
+        body = delete_payload(actor_field: unknown_actor_url, object_field: unknown_actor_url)
+        actor_count = Fedipub::Actor.count
+        activity_count = Fedipub::Activity.count
+
+        post path, params: body, headers: signed_like_headers("#{unknown_actor_url}#main-key")
+
+        aggregate_failures do
+          expect(response).to have_http_status(:accepted)
+          expect(Fediverse::Webfinger).not_to have_received(:fetch_actor_url)
+          expect(Fediverse::Signature).not_to have_received(:verify_sender!)
+          expect([Fedipub::Actor.count, Fedipub::Activity.count]).to eq([actor_count, activity_count])
+        end
+      end
+
+      it 'returns 202 when object is an object hash with matching id' do
+        allow(Fediverse::Webfinger).to receive(:fetch_actor_url)
+        path = inbox_path
+        body = delete_payload(
+          actor_field:  unknown_actor_url,
+          object_field: { 'id' => unknown_actor_url, 'type' => 'Tombstone' }
+        )
+        actor_count = Fedipub::Actor.count
+        activity_count = Fedipub::Activity.count
+
+        post path, params: body, headers: signed_like_headers("#{unknown_actor_url}#main-key")
+
+        aggregate_failures do
+          expect(response).to have_http_status(:accepted)
+          expect(Fediverse::Webfinger).not_to have_received(:fetch_actor_url)
+          expect([Fedipub::Actor.count, Fedipub::Activity.count]).to eq([actor_count, activity_count])
+        end
+      end
+
+      it 'returns 202 when actor is also an object hash with matching id' do
+        allow(Fediverse::Webfinger).to receive(:fetch_actor_url)
+        body = delete_payload(
+          actor_field:  { 'id' => unknown_actor_url },
+          object_field: { 'id' => unknown_actor_url }
+        )
+
+        post inbox_path, params: body, headers: signed_like_headers("#{unknown_actor_url}#main-key")
+
+        aggregate_failures do
+          expect(response).to have_http_status(:accepted)
+          expect(Fediverse::Webfinger).not_to have_received(:fetch_actor_url)
+        end
+      end
+
+      it 'returns 401 for an unsigned self-Delete of a known distant actor' do
+        known_actor = FactoryBot.create :distant_actor
+        body = delete_payload(actor_field: known_actor.federated_url, object_field: known_actor.federated_url)
+
+        post inbox_path, params: body, headers: { 'Content-Type' => 'application/activity+json' }
+
+        expect(response).to have_http_status(:unauthorized)
+      end
+
+      it 'returns 401 for a badly signed self-Delete of a known distant actor' do
+        known_actor = FactoryBot.create :distant_actor
+        other_actor = FactoryBot.create(:user).fedipub_actor
+        body = delete_payload(actor_field: known_actor.federated_url, object_field: known_actor.federated_url)
+        allow(Fedipub::Actor).to receive(:find_or_create_by_federation_url)
+          .with(other_actor.federated_url).and_return(other_actor)
+
+        post inbox_path, params: body, headers: signature_headers_for(other_actor, body)
+
+        expect(response).to have_http_status(:unauthorized)
+      end
+
+      it 'returns 401 for an unsigned self-Delete targeting a local actor URL' do
+        body = delete_payload(actor_field: actor.federated_url, object_field: actor.federated_url)
+
+        post inbox_path, params: body, headers: { 'Content-Type' => 'application/activity+json' }
+
+        expect(response).to have_http_status(:unauthorized)
+      end
+
+      it 'still verifies signatures when an unknown actor deletes another object' do
+        body = delete_payload(actor_field: unknown_actor_url, object_field: 'https://remote.example/notes/1')
+
+        post inbox_path, params: body, headers: { 'Content-Type' => 'application/activity+json' }
+
+        expect(response).to have_http_status(:unauthorized)
+      end
+
+      it 'still verifies signatures for non-Delete activities where actor equals object' do
+        body = delete_payload(actor_field: unknown_actor_url, object_field: unknown_actor_url, type: 'Update')
+
+        post inbox_path, params: body, headers: { 'Content-Type' => 'application/activity+json' }
+
+        expect(response).to have_http_status(:unauthorized)
+      end
+
+      it 'does not raise 500 for non-object JSON bodies' do
+        ['[1, 2, 3]', '"actor"', '123', 'null'].each do |non_object_body|
+          post inbox_path, params: non_object_body, headers: { 'Content-Type' => 'application/activity+json' }
+          expect(response).to have_http_status(:unauthorized)
+        end
+      end
     end
   end
 

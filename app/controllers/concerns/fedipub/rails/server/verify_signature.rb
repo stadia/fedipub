@@ -56,7 +56,10 @@ module Fedipub
 
         def extract_payload_actor
           body = request.body&.tap(&:rewind)&.read
-          body.present? ? JSON.parse(body)['actor'] : nil
+          return nil if body.blank?
+
+          parsed = JSON.parse(body)
+          parsed.is_a?(Hash) ? parsed['actor'] : nil
         rescue JSON::ParserError, TypeError, NoMethodError
           nil
         ensure
