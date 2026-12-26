@@ -22,8 +22,8 @@ module Fedipub
         # @return [true, false]
         def local_url?(url)
           uri = URI.parse url
-          host = host_and_port uri.host, uri.port
-          localhost == host
+          host = host_and_port uri.host&.downcase, uri.port
+          localhost.downcase == host
         end
 
         ##

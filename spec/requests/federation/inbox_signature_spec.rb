@@ -300,6 +300,16 @@ RSpec.describe 'Inbox HTTP Signature Verification', type: :request do
         expect(response).to have_http_status(:unauthorized)
       end
 
+      it 'returns 401 for an unsigned self-Delete targeting a local actor URL with an uppercase host' do
+        uri = URI.parse(actor.federated_url)
+        uri.host = uri.host.upcase
+        body = delete_payload(actor_field: uri.to_s, object_field: uri.to_s)
+
+        post inbox_path, params: body, headers: { 'Content-Type' => 'application/activity+json' }
+
+        expect(response).to have_http_status(:unauthorized)
+      end
+
       it 'still verifies signatures when an unknown actor deletes another object' do
         body = delete_payload(actor_field: unknown_actor_url, object_field: 'https://remote.example/notes/1')
 

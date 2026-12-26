@@ -46,6 +46,10 @@ RSpec.describe Fedipub::Utils::Host do
       it 'returns true' do
         expect(described_class.local_url?('http://localhost/something/else')).to be true
       end
+
+      it 'matches the local host case-insensitively' do
+        expect(described_class.local_url?('http://LOCALHOST/Something/Else')).to be true
+      end
     end
 
     context 'when URL does not point to the local server' do
@@ -70,6 +74,18 @@ RSpec.describe Fedipub::Utils::Host do
         expect(described_class.local_route(url)).to include(
           controller: 'fedipub/rails/server/actors',
           action:     'followers',
+          id:         actor.to_param
+        )
+      end
+
+      it 'recognizes a local URL with an uppercase host while preserving the path' do
+        actor = FactoryBot.create(:user).fedipub_actor
+        uri = URI.parse(actor.federated_url)
+        uri.host = uri.host.upcase
+
+        expect(described_class.local_route(uri.to_s)).to include(
+          controller: 'fedipub/rails/server/actors',
+          action:     'show',
           id:         actor.to_param
         )
       end
