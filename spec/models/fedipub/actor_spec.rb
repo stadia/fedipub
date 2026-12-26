@@ -108,6 +108,16 @@ module Fedipub
           it 'fetches the domain information' do
             expect { FactoryBot.create :distant_actor }.to have_enqueued_job(Fedipub::FetchNodeinfoJob)
           end
+
+          it 'still creates the actor when enqueuing FetchNodeinfoJob fails' do
+            allow(Fedipub::FetchNodeinfoJob).to receive(:perform_later).and_raise(StandardError, 'queue down')
+            allow(Fedipub.logger).to receive(:warn)
+
+            actor = FactoryBot.create :distant_actor
+
+            expect(actor).to be_persisted
+            expect(Fedipub.logger).to have_received(:warn)
+          end
         end
       end
     end
@@ -263,6 +273,16 @@ module Fedipub
 
         expect(described_class).to have_received(:find_by_account).with(actor.acct_uri)
         expect(Fediverse::Webfinger).not_to have_received(:fetch_actor_url)
+      end
+
+      it 'returns the existing actor when a concurrent save raises RecordNotUnique' do
+        existing = FactoryBot.create :distant_actor
+        duplicate = FactoryBot.build :distant_actor, federated_url: existing.federated_url
+
+        allow(described_class).to receive(:find_by_federation_url).with(existing.federated_url).and_return(duplicate)
+        allow(duplicate).to receive(:save!).and_raise(ActiveRecord::RecordNotUnique)
+
+        expect(described_class.find_or_create_by_federation_url(existing.federated_url)).to eq(existing)
       end
     end
 

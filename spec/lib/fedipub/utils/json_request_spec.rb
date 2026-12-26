@@ -166,11 +166,25 @@ RSpec.describe Fedipub::Utils::JsonRequest do
       end
     end
 
+    context 'when GETting' do
+      let(:request) { described_class.instance.send :build_request, method: :get, url: 'https://fedipub.dev/actor' }
+
+      it 'applies connection and GET response timeouts' do
+        expect(request.options.open_timeout).to eq(described_class::OPEN_TIMEOUT)
+        expect(request.options.timeout).to eq(described_class::GET_TIMEOUT)
+      end
+    end
+
     context 'when POSTing' do
       let(:request) { described_class.instance.send :build_request, method: :post, url: 'https://fedipub.dev/inbox', message: 'test' }
 
       it 'sets correct method' do
         expect(request.http_method).to eq :post
+      end
+
+      it 'applies connection and POST response timeouts' do
+        expect(request.options.open_timeout).to eq(described_class::OPEN_TIMEOUT)
+        expect(request.options.timeout).to eq(described_class::POST_TIMEOUT)
       end
 
       it 'sets correct URL' do

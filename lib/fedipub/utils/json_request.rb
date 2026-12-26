@@ -14,6 +14,9 @@ module Fedipub
 
       MAX_REDIRECTS = 5
       REDIRECT_STATUSES = [301, 302, 303, 307, 308].freeze
+      OPEN_TIMEOUT = 5
+      GET_TIMEOUT = 10
+      POST_TIMEOUT = 20
 
       class << self
         extend Forwardable
@@ -81,24 +84,34 @@ module Fedipub
         connection.builder.build_response(connection, Fediverse::Signature.sign(sender: from, request: build.call, legacy_signature: true))
       end
 
-      def build_request(method:, url:, params: {}, headers: {}, message: nil) # rubocop:todo Metrics/AbcSize
+      def build_request(method:, url:, params: {}, headers: {}, message: nil)
         # The query string stays in the URL, where the flat params encoder keeps repeated keys (`?tag=a&tag=b`)
         # intact, as they are part of the resource identifier.
         connection.build_request(method) do |req|
           req.url URI(url)
           req.body = message
           req.params.update(params)
-          req.headers = {
-            'Content-Type'     => Mime[:activitypub].to_s,
-            'Accept'           => [Mime[:activitypub].to_s, Mime[:activitypub].send(:synonyms), "#{Mime[:json]};q=0.5"].flatten.join(', '),
-            'User-Agent'       => req.headers['User-Agent'] || "Fedipub/#{Fedipub::VERSION}",
-            'Accept-Signature' => 'sig1=()',
-          }.compact.merge(headers)
+          apply_timeouts(req, method)
+          req.headers = default_headers(req).merge(headers)
         end
       end
 
+      def apply_timeouts(req, method)
+        req.options.open_timeout = OPEN_TIMEOUT
+        req.options.timeout = method == :post ? POST_TIMEOUT : GET_TIMEOUT
+      end
+
+      def default_headers(req)
+        {
+          'Content-Type'     => Mime[:activitypub].to_s,
+          'Accept'           => [Mime[:activitypub].to_s, Mime[:activitypub].send(:synonyms), "#{Mime[:json]};q=0.5"].flatten.join(', '),
+          'User-Agent'       => req.headers['User-Agent'] || "Fedipub/#{Fedipub::VERSION}",
+          'Accept-Signature' => 'sig1=()',
+        }.compact
+      end
+
       def connection
-        @connection ||= Faraday.new(request: { params_encoder: Faraday::FlatParamsEncoder }) do |faraday|
+        @connection ||= Faraday.new(request: { open_timeout: OPEN_TIMEOUT, timeout: GET_TIMEOUT, params_encoder: Faraday::FlatParamsEncoder }) do |faraday|
           faraday.adapter Faraday.default_adapter
         end
       end

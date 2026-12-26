@@ -119,31 +119,95 @@ module Fediverse
 
       # Builds an unsaved remote +Fedipub::Actor+ from an ActivityPub actor document
       # @param data [Hash] ActivityPub actor document
+      # @param key_id [String, nil] Optional key id to prefer when +publicKey+ is an array
       # @return [Fedipub::Actor]
       # @raise [ActiveRecord::RecordNotFound] when the payload is not a valid actor document
-      def webfinger_to_actor(data)
-        unless data.is_a?(Hash) && data['id'].present?
+      def webfinger_to_actor(data, key_id: nil)
+        unless data.is_a?(Hash) && valid_actor_id?(data['id'])
           Fedipub.logger.debug { "Invalid actor payload: #{data.inspect}" }
-          raise ActiveRecord::RecordNotFound
+          raise ActiveRecord::RecordNotFound, "Invalid actor payload (#{data.class})"
         end
 
         data = data.clone
         id = data.delete('id')
         endpoints = data.delete('endpoints')
+        public_key = data.delete('publicKey')
         Fedipub::Actor.new federated_url:    id,
                            username:         data.delete('preferredUsername'),
                            actor_type:       data.delete('type'),
                            name:             data.delete('name'),
-                           server:           server_and_port(id),
+                           server:           actor_server(id),
                            inbox_url:        data.delete('inbox'),
                            outbox_url:       data.delete('outbox'),
                            followers_url:    data.delete('followers'),
                            followings_url:   data.delete('following'),
                            profile_url:      data.delete('url'),
-                           shared_inbox_url: endpoints&.dig('sharedInbox'),
-                           public_key:       data.delete('publicKey')&.dig('publicKeyPem'),
+                           shared_inbox_url: extract_shared_inbox(endpoints, id),
+                           public_key:       extract_public_key(public_key, id, key_id: key_id),
                            extensions:       data.except('@context'),
                            local:            false
+      end
+
+      #: (Object) -> bool
+      def valid_actor_id?(id)
+        id.is_a?(String) && id.valid_encoding? && id.present?
+      end
+
+      #: (String) -> String?
+      def actor_server(id)
+        server_and_port(id)
+      rescue URI::Error => e
+        raise ActiveRecord::RecordNotFound, "Invalid actor id #{id.inspect}: #{e.message}"
+      end
+
+      #: (Object, String) -> String?
+      def extract_shared_inbox(endpoints, id)
+        return nil if endpoints.nil?
+        raise ActiveRecord::RecordNotFound, "Invalid actor endpoints (#{endpoints.class}) for #{id}" unless endpoints.is_a?(Hash)
+
+        shared_inbox = endpoints['sharedInbox']
+        return nil if shared_inbox.nil?
+        raise ActiveRecord::RecordNotFound, "Invalid actor sharedInbox (#{shared_inbox.class}) for #{id}" unless shared_inbox.is_a?(String) && shared_inbox.valid_encoding?
+
+        shared_inbox
+      end
+
+      #: (Object, String, ?key_id: String?) -> String?
+      def extract_public_key(public_key, id, key_id: nil)
+        case public_key
+        when nil
+          nil
+        when Hash
+          extract_public_key_pem(public_key, id)
+        when Array
+          extract_public_key_from_array(public_key, id, key_id: key_id)
+        else
+          raise ActiveRecord::RecordNotFound, "Invalid actor publicKey (#{public_key.class}) for #{id}"
+        end
+      end
+
+      #: (Array[Object], String, ?key_id: String?) -> String?
+      def extract_public_key_from_array(entries, id, key_id: nil)
+        hashes = entries.map do |item|
+          raise ActiveRecord::RecordNotFound, "Invalid actor publicKey array for #{id}" unless item.is_a?(Hash)
+
+          item
+        end
+
+        entry = (hashes.find { |item| item['id'] == key_id } if key_id.present?)
+        entry ||= hashes.find { |item| !item['publicKeyPem'].nil? }
+        return nil unless entry
+
+        extract_public_key_pem(entry, id)
+      end
+
+      #: (Hash[Object, Object], String) -> String?
+      def extract_public_key_pem(entry, id)
+        pem = entry['publicKeyPem']
+        return nil if pem.nil?
+        raise ActiveRecord::RecordNotFound, "Invalid actor publicKeyPem (#{pem.class}) for #{id}" unless pem.is_a?(String) && pem.valid_encoding?
+
+        pem
       end
 
       # Makes a GET request (signed as the application actor) and returns a +Hash+ from the parsed body

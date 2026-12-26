@@ -31,6 +31,22 @@ module Fediverse
 
           expect(described_class.dereference('https://example.com/actors/1')).to eq(json)
         end
+
+        [Faraday::TimeoutError, Faraday::ConnectionFailed, URI::InvalidURIError].each do |error|
+          it "returns nil and logs a warning on #{error}" do
+            allow(Fedipub::Utils::JsonRequest).to receive(:get_json).and_raise(error, 'failed')
+            allow(Fedipub.logger).to receive(:warn)
+
+            expect(described_class.dereference('https://example.com/objects/1')).to be_nil
+            expect(Fedipub.logger).to have_received(:warn)
+          end
+        end
+
+        it 'returns nil when the dereferenced JSON is not an object' do
+          allow(Fedipub::Utils::JsonRequest).to receive(:get_json).and_return(%w[not a hash])
+
+          expect(described_class.dereference('https://example.com/objects/1')).to be_nil
+        end
       end
     end
   end

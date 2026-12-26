@@ -244,6 +244,69 @@ module Fediverse
           described_class.fetch_actor_url('https://example.com/users/jdoe')
         end.to raise_error ActiveRecord::RecordNotFound
       end
+
+      it 'raises RecordNotFound when publicKey is a string' do
+        allow(described_class).to receive(:get_json).and_return(
+          'id' => 'https://example.com/users/jdoe', 'type' => 'Person', 'publicKey' => 'https://example.com/users/jdoe#main-key'
+        )
+
+        expect { described_class.fetch_actor_url('https://example.com/users/jdoe') }
+          .to raise_error(ActiveRecord::RecordNotFound, /publicKey/)
+      end
+
+      it 'raises RecordNotFound when publicKey is an array with non-hash elements' do
+        allow(described_class).to receive(:get_json).and_return(
+          'id' => 'https://example.com/users/jdoe', 'type' => 'Person', 'publicKey' => [1]
+        )
+
+        expect { described_class.fetch_actor_url('https://example.com/users/jdoe') }
+          .to raise_error(ActiveRecord::RecordNotFound, /publicKey/)
+      end
+
+      it 'extracts publicKeyPem from a publicKey array of key hashes' do
+        allow(described_class).to receive(:get_json).and_return(
+          'id'        => 'https://example.com/users/jdoe',
+          'type'      => 'Person',
+          'publicKey' => [
+            { 'id' => 'https://example.com/users/jdoe#ed25519', 'publicKeyMultibase' => 'z123' },
+            { 'id' => 'https://example.com/users/jdoe#main-key', 'publicKeyPem' => 'PEM-KEY' },
+          ]
+        )
+
+        expect(described_class.fetch_actor_url('https://example.com/users/jdoe').public_key).to eq('PEM-KEY')
+      end
+
+      it 'prefers the entry matching key_id when webfinger_to_actor receives a publicKey array' do
+        payload = {
+          'id'        => 'https://example.com/users/jdoe',
+          'type'      => 'Person',
+          'publicKey' => [
+            { 'id' => 'https://example.com/users/jdoe#old-key', 'publicKeyPem' => 'OLD-PEM' },
+            { 'id' => 'https://example.com/users/jdoe#new-key', 'publicKeyPem' => 'NEW-PEM' },
+          ],
+        }
+
+        actor = described_class.send(:webfinger_to_actor, payload, key_id: 'https://example.com/users/jdoe#new-key')
+        expect(actor.public_key).to eq('NEW-PEM')
+      end
+
+      it 'raises RecordNotFound when endpoints is not a hash' do
+        allow(described_class).to receive(:get_json).and_return(
+          'id' => 'https://example.com/users/jdoe', 'type' => 'Person', 'endpoints' => 'https://example.com/inbox'
+        )
+
+        expect { described_class.fetch_actor_url('https://example.com/users/jdoe') }
+          .to raise_error(ActiveRecord::RecordNotFound, /endpoints/)
+      end
+
+      it 'raises RecordNotFound when id is not a valid URI string' do
+        allow(described_class).to receive(:get_json).and_return(
+          'id' => 'http://bad uri', 'type' => 'Person'
+        )
+
+        expect { described_class.fetch_actor_url('https://example.com/users/jdoe') }
+          .to raise_error(ActiveRecord::RecordNotFound, /Invalid actor id/)
+      end
     end
 
     describe '#fetch_actor' do

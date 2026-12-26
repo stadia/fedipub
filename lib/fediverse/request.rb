@@ -23,9 +23,11 @@ module Fediverse
       #: (String) -> Hash[String, Object]?
       def get(id)
         json = Fedipub::Utils::JsonRequest.get_json(id)
+        return unless json.is_a?(Hash)
+
         compact_json_ld(json)
-      rescue JSON::ParserError, Fedipub::Errors::UnhandledResponseStatus => e
-        Fedipub.logger.warn { "Failed to dereference #{id}: #{e.message}" }
+      rescue JSON::ParserError, Fedipub::Errors::UnhandledResponseStatus, Faraday::Error, URI::Error => e
+        Fedipub.logger.warn { "Failed to dereference #{id}: #{e.class}: #{e.message}" }
         nil
       end
 

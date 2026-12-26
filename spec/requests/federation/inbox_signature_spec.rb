@@ -369,6 +369,82 @@ RSpec.describe 'Inbox HTTP Signature Verification', type: :request do
         expect(response).to have_http_status(:unauthorized)
       end
     end
+
+    context 'when remote lookups fail or time out' do
+      let(:remote_signer_url) { 'https://slow.example/users/alice' }
+
+      def remote_signature_headers(body)
+        base_signature_headers(body).merge(
+          'Signature' => %(keyId="#{remote_signer_url}#main-key",algorithm="rsa-sha256",headers="(request-target) host date digest",signature="invalid")
+        )
+      end
+
+      it 'returns 401 when signer lookup times out' do
+        allow(Fedipub::Utils::JsonRequest).to receive(:get_json).with(remote_signer_url, anything).and_raise(Faraday::TimeoutError, 'execution expired')
+
+        post inbox_path, params: payload, headers: remote_signature_headers(payload)
+
+        expect(response).to have_http_status(:unauthorized)
+      end
+
+      [
+        { 'id' => 'https://slow.example/users/alice', 'type' => 'Person', 'publicKey' => [1] },
+        { 'id' => 'https://slow.example/users/alice', 'type' => 'Person', 'publicKey' => 'https://slow.example/users/alice#main-key' },
+        { 'id' => 'https://slow.example/users/alice', 'type' => 'Person', 'endpoints' => 'https://slow.example/inbox' },
+      ].each do |malformed_actor|
+        it "returns 401 instead of 500 for malformed signer payload #{malformed_actor.slice('publicKey', 'endpoints')}" do
+          allow(Fedipub::Utils::JsonRequest).to receive(:get_json).with(remote_signer_url, anything).and_return(malformed_actor)
+
+          post inbox_path, params: payload, headers: remote_signature_headers(payload)
+
+          expect(response).to have_http_status(:unauthorized)
+        end
+      end
+
+      it 'returns 401 instead of 500 when signer lookup raises RecordNotUnique' do
+        allow(Fedipub::Actor).to receive(:find_or_create_by_federation_url).with(remote_signer_url).and_raise(ActiveRecord::RecordNotUnique)
+
+        post inbox_path, params: payload, headers: remote_signature_headers(payload)
+
+        expect(response).to have_http_status(:unauthorized)
+      end
+
+      it 'returns 422 instead of 500 when object dereference times out on an unhandled Create URL' do
+        signing_actor = FactoryBot.create(:user).fedipub_actor
+        object_url = 'https://slow.example/notes/1'
+        create_payload = {
+          '@context' => 'https://www.w3.org/ns/activitystreams',
+          'id'       => 'https://remote.example/activities/create-timeout-1',
+          'type'     => 'Create',
+          'actor'    => signing_actor.federated_url,
+          'object'   => object_url,
+        }.to_json
+        allow(Fedipub::Actor).to receive(:find_or_create_by_federation_url).with(signing_actor.federated_url).and_return(signing_actor)
+        allow(Fedipub::Utils::JsonRequest).to receive(:get_json).with(object_url).and_raise(Faraday::TimeoutError, 'execution expired')
+
+        post inbox_path, params: create_payload, headers: signature_headers_for(signing_actor, create_payload)
+
+        expect(response).to have_http_status(:unprocessable_content)
+      end
+
+      it 'falls back to the original object URL and returns 201 when object dereference times out on a wildcard activity' do
+        signing_actor = FactoryBot.create(:user).fedipub_actor
+        object_url = 'https://slow.example/notes/2'
+        like_payload = {
+          '@context' => 'https://www.w3.org/ns/activitystreams',
+          'id'       => 'https://remote.example/activities/like-timeout-1',
+          'type'     => 'Like',
+          'actor'    => signing_actor.federated_url,
+          'object'   => object_url,
+        }.to_json
+        allow(Fedipub::Actor).to receive(:find_or_create_by_federation_url).with(signing_actor.federated_url).and_return(signing_actor)
+        allow(Fedipub::Utils::JsonRequest).to receive(:get_json).with(object_url).and_raise(Faraday::TimeoutError, 'execution expired')
+
+        post inbox_path, params: like_payload, headers: signature_headers_for(signing_actor, like_payload)
+
+        expect(response).to have_http_status(:created)
+      end
+    end
   end
 
   context 'when verify_signatures is true' do

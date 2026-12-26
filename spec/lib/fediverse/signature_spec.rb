@@ -100,7 +100,7 @@ RSpec.describe Fediverse::Signature do
       expect { described_class.find_sender('https://example.com/actor#main-key') }.to raise_error(Fedipub::Errors::BadSignature, /no public key/)
     end
 
-    [Faraday::TimeoutError, Faraday::SSLError, ActiveRecord::RecordNotFound, JSON::ParserError, URI::InvalidURIError].each do |error|
+    [Faraday::TimeoutError, Faraday::SSLError, ActiveRecord::RecordNotFound, ActiveRecord::RecordNotUnique, JSON::ParserError, URI::InvalidURIError, URI::InvalidComponentError].each do |error|
       it "converts #{error} into a bad signature" do
         allow(Fedipub::Actor).to receive(:find_or_create_by_federation_url).and_raise(error)
         expect { described_class.find_sender('https://example.com/actor#main-key') }.to raise_error(Fedipub::Errors::BadSignature, /#{error}/)
@@ -140,6 +140,21 @@ RSpec.describe Fediverse::Signature do
       allow(remote).to receive(:sync!).and_raise(Faraday::TimeoutError)
       expect { described_class.refresh_stale_sender!(remote) }.to raise_error(Fedipub::Errors::BadSignature, /Unable to refresh/)
       expect(remote.reload.updated_at).to be > 1.minute.ago
+    end
+
+    it 'preserves the original sync error when touching the sender fails' do
+      allow(remote).to receive(:sync!).and_raise(Faraday::TimeoutError, 'timed out')
+      allow(remote).to receive(:touch).and_raise(ActiveRecord::StatementInvalid, 'database locked')
+
+      expect { described_class.refresh_stale_sender!(remote) }
+        .to raise_error(Fedipub::Errors::BadSignature, /Faraday::TimeoutError: timed out/)
+    end
+
+    it 'still returns true when sync succeeds and touching the sender fails' do
+      allow(remote).to receive(:sync!).and_return(true)
+      allow(remote).to receive(:touch).and_raise(ActiveRecord::StatementInvalid, 'database locked')
+
+      expect(described_class.refresh_stale_sender!(remote)).to be true
     end
   end
 
