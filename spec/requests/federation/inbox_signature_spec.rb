@@ -280,7 +280,7 @@ RSpec.describe 'Inbox HTTP Signature Verification', type: :request do
         expect(response).to have_http_status(:unauthorized)
       end
 
-      it 'returns 401 for a badly signed self-Delete of a known distant actor' do
+      it 'returns 401 for a self-Delete of a known distant actor signed by another actor' do
         known_actor = FactoryBot.create :distant_actor
         other_actor = FactoryBot.create(:user).fedipub_actor
         body = delete_payload(actor_field: known_actor.federated_url, object_field: known_actor.federated_url)
@@ -321,6 +321,42 @@ RSpec.describe 'Inbox HTTP Signature Verification', type: :request do
           post inbox_path, params: non_object_body, headers: { 'Content-Type' => 'application/activity+json' }
           expect(response).to have_http_status(:unauthorized)
         end
+      end
+
+      it 'logs no payload actor for a JSON string body' do
+        allow(Fedipub.logger).to receive(:warn)
+
+        post inbox_path, params: '"actor"', headers: { 'Content-Type' => 'application/activity+json' }
+
+        expect(Fedipub.logger).to have_received(:warn) do |&block|
+          expect(block.call).to include(actor: nil)
+        end
+      end
+
+      ['mailto:abc', 'http://exa mple', 'urn:x', 'ftp://remote.example/x', 'https:///x', '', nil, 42, ['https://remote.example/x'], {}].each do |id|
+        it "still verifies signatures when actor and object are #{id.inspect}" do
+          post inbox_path,
+               params:  delete_payload(actor_field: id, object_field: id),
+               headers: { 'Content-Type' => 'application/activity+json' }
+
+          expect(response).to have_http_status(:unauthorized)
+        end
+      end
+
+      it 'still verifies signatures when the actor id is invalid UTF-8' do
+        body = delete_payload(actor_field: 'https://remote.example/BAD', object_field: 'https://remote.example/BAD').b.gsub('BAD', "\xFF".b)
+
+        post inbox_path, params: body, headers: { 'Content-Type' => 'application/ld+json; profile="https://www.w3.org/ns/activitystreams"' }
+
+        expect(response).to have_http_status(:unauthorized)
+      end
+
+      it 'does not skip a self-Delete with an unsupported content type' do
+        body = delete_payload(actor_field: unknown_actor_url, object_field: unknown_actor_url)
+
+        post inbox_path, params: body, headers: { 'Content-Type' => 'text/plain' }
+
+        expect(response).to have_http_status(:unauthorized)
       end
     end
   end

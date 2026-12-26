@@ -11,10 +11,19 @@ module Fedipub
         private
 
         def skip_unknown_actor_delete!
+          return unless supported_inbox_content_type?
+
           payload = raw_inbox_payload
           return unless unknown_actor_self_delete?(payload)
 
-          Fedipub.logger.debug { "[Inbox] Skipping self-Delete for unknown actor #{extract_activity_id(payload['actor'])}" }
+          Fedipub.logger.info do
+            {
+              message:   '[Inbox] Skipping self-Delete for unknown actor',
+              id:        payload['id'],
+              actor:     extract_activity_id(payload['actor']),
+              remote_ip: request.remote_ip,
+            }.inspect
+          end
           head :accepted
         end
 
@@ -53,16 +62,21 @@ module Fedipub
                when String then value
                when Hash then value['id']
                end
-          id if id.is_a?(String) && id.present?
+          # JSON.parse lets invalid UTF-8 through, on which `present?` raises
+          id if id.is_a?(String) && id.valid_encoding? && id.present?
         end
 
         def unknown_distant_actor?(url)
-          uri = URI.parse(url)
-          return false unless uri.is_a?(URI::HTTP) && uri.host.present?
+          return false unless http_url?(url)
           return false if Fedipub::Utils::Host.local_url?(url)
 
           !Fedipub::Actor.exists?(federated_url: url)
-        rescue URI::InvalidURIError
+        end
+
+        def http_url?(url)
+          uri = URI.parse(url)
+          uri.is_a?(URI::HTTP) && uri.host.present?
+        rescue URI::Error
           false
         end
 
