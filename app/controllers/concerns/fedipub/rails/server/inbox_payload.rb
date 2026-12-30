@@ -17,23 +17,15 @@ module Fedipub
         def remote_request_failed(error)
           skip_authorization
           Fedipub.logger.warn { "[Inbox] Remote request failed: #{error.class}: #{error.message}" }
-          head :service_unavailable
+          head inbox_response_status(:service_unavailable)
         end
 
         def skip_unknown_actor_delete!
-          return unless supported_inbox_content_type?
+          actor_url = remote_self_delete_actor_url
+          return unless actor_url
+          return if Fedipub::Actor.exists?(federated_url: actor_url)
 
-          payload = raw_inbox_payload
-          return unless unknown_actor_self_delete?(payload)
-
-          Fedipub.logger.info do
-            {
-              message:   '[Inbox] Skipping self-Delete for unknown actor',
-              id:        payload['id'],
-              actor:     extract_activity_id(payload['actor']),
-              remote_ip: request.remote_ip,
-            }.inspect
-          end
+          Fedipub.logger.info { "[Inbox] Skipping self-Delete for unknown actor #{actor_url.inspect} from #{request.remote_ip}" }
           head :accepted
         end
 
@@ -57,14 +49,35 @@ module Fedipub
           body.rewind if body.respond_to?(:rewind)
         end
 
-        def unknown_actor_self_delete?(payload)
-          return false unless payload.is_a?(Hash) && payload['type'] == 'Delete'
+        def render_inbox_result(payload, result)
+          Fediverse::Inbox.maybe_forward(payload) if result == true
+          status = { true => :created, :duplicate => :ok }.fetch(result, Fedipub::Utils::ResponseCodes::UNPROCESSABLE_CONTENT)
+          head inbox_response_status(status)
+        end
+
+        # Acknowledgment does not authorize dispatch. Only the status is normalized.
+        def inbox_response_status(status)
+          remote_self_delete_actor_url ? :accepted : status
+        end
+
+        # @rbs @remote_self_delete_actor_url: String?
+
+        def remote_self_delete_actor_url
+          return @remote_self_delete_actor_url if defined?(@remote_self_delete_actor_url)
+
+          @remote_self_delete_actor_url = remote_self_delete_actor_url_from_body
+        end
+
+        def remote_self_delete_actor_url_from_body
+          return unless supported_inbox_content_type?
+
+          payload = raw_inbox_payload
+          return unless payload && payload['type'] == 'Delete'
 
           actor_url = extract_activity_id(payload['actor'])
-          object_url = extract_activity_id(payload['object'])
-          return false unless actor_url && actor_url == object_url
+          return unless actor_url && actor_url == extract_activity_id(payload['object'])
 
-          unknown_distant_actor?(actor_url)
+          actor_url if http_url?(actor_url) && !Fedipub::Utils::Host.local_url?(actor_url)
         end
 
         def extract_activity_id(value)
@@ -74,13 +87,6 @@ module Fedipub
                end
           # JSON.parse lets invalid UTF-8 through, on which `present?` raises
           id if id.is_a?(String) && id.valid_encoding? && id.present?
-        end
-
-        def unknown_distant_actor?(url)
-          return false unless http_url?(url)
-          return false if Fedipub::Utils::Host.local_url?(url)
-
-          !Fedipub::Actor.exists?(federated_url: url)
         end
 
         def http_url?(url)
