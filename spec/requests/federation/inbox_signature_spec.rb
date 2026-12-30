@@ -271,25 +271,54 @@ RSpec.describe 'Inbox HTTP Signature Verification', type: :request do
         end
       end
 
-      it 'returns 401 for an unsigned self-Delete of a known distant actor' do
+      it 'acknowledges an unsigned self-Delete of a known distant actor without dispatching it', :aggregate_failures do
         known_actor = FactoryBot.create :distant_actor
         body = delete_payload(actor_field: known_actor.federated_url, object_field: known_actor.federated_url)
+        allow(Fediverse::Inbox).to receive(:dispatch_request)
 
         post inbox_path, params: body, headers: { 'Content-Type' => 'application/activity+json' }
 
-        expect(response).to have_http_status(:unauthorized)
+        expect(response).to have_http_status(:accepted)
+        expect(Fediverse::Inbox).not_to have_received(:dispatch_request)
       end
 
-      it 'returns 401 for a self-Delete of a known distant actor signed by another actor' do
+      it 'acknowledges a self-Delete signed by a different actor without dispatching it', :aggregate_failures do
         known_actor = FactoryBot.create :distant_actor
         other_actor = FactoryBot.create(:user).fedipub_actor
         body = delete_payload(actor_field: known_actor.federated_url, object_field: known_actor.federated_url)
         allow(Fedipub::Actor).to receive(:find_or_create_by_federation_url)
           .with(other_actor.federated_url).and_return(other_actor)
+        allow(Fediverse::Inbox).to receive(:dispatch_request)
 
         post inbox_path, params: body, headers: signature_headers_for(other_actor, body)
 
-        expect(response).to have_http_status(:unauthorized)
+        expect(response).to have_http_status(:accepted)
+        expect(Fediverse::Inbox).not_to have_received(:dispatch_request)
+      end
+
+      it 'acknowledges a self-Delete without dispatching when the signer lookup times out', :aggregate_failures do
+        known_actor = FactoryBot.create :distant_actor
+        body = delete_payload(actor_field: known_actor.federated_url, object_field: known_actor.federated_url)
+        allow(Fediverse::Signature).to receive(:verify_sender!).and_raise(Faraday::TimeoutError)
+        allow(Fediverse::Inbox).to receive(:dispatch_request)
+
+        post inbox_path, params: body, headers: signed_like_headers("#{known_actor.federated_url}#main-key")
+
+        expect(response).to have_http_status(:accepted)
+        expect(Fediverse::Inbox).not_to have_received(:dispatch_request)
+      end
+
+      it 'dispatches a verified self-Delete of a known distant actor and responds with 202', :aggregate_failures do
+        known_actor = FactoryBot.create :distant_actor
+        body = delete_payload(actor_field: known_actor.federated_url, object_field: known_actor.federated_url)
+        allow(Fediverse::Signature).to receive(:verify_sender!).and_return(known_actor)
+        allow(Fediverse::Inbox).to receive(:dispatch_request).and_return(true)
+        allow(Fediverse::Inbox).to receive(:maybe_forward)
+
+        post inbox_path, params: body, headers: signature_headers_for(actor, body)
+
+        expect(response).to have_http_status(:accepted)
+        expect(Fediverse::Inbox).to have_received(:dispatch_request).once
       end
 
       it 'returns 401 for an unsigned self-Delete targeting a local actor URL' do

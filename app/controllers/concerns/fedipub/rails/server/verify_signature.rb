@@ -20,7 +20,7 @@ module Fedipub
           verify_body_digest!
         rescue Fedipub::Errors::BadSignature => e
           log_signature_failure(e)
-          head :unauthorized
+          head inbox_response_status(:unauthorized)
         end
 
         # Signatures only cover the digest headers, so check they actually match the body.

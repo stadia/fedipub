@@ -42,24 +42,16 @@ module Fedipub
           return head :unsupported_media_type unless supported_inbox_content_type?
 
           payload = payload_from_params
-          return head Fedipub::Utils::ResponseCodes::UNPROCESSABLE_CONTENT unless payload
+          return head inbox_response_status(Fedipub::Utils::ResponseCodes::UNPROCESSABLE_CONTENT) unless payload
 
           log_social_activity_payload(payload)
 
-          return head :unauthorized unless actor_match?(payload)
+          return head inbox_response_status(:unauthorized) unless actor_match?(payload)
 
           result = Fediverse::Inbox.dispatch_request(payload, actor_id: params[:actor_id])
           Fedipub.logger.info { "[Inbox] dispatch_request result: #{result.inspect} for activity #{payload['id']}" }
 
-          case result
-          when true
-            Fediverse::Inbox.maybe_forward(payload)
-            head :created
-          when :duplicate
-            head :ok
-          else
-            head Fedipub::Utils::ResponseCodes::UNPROCESSABLE_CONTENT
-          end
+          render_inbox_result(payload, result)
         end
 
         private
