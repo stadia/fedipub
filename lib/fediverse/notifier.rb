@@ -237,7 +237,12 @@ module Fediverse
 
       #: (Hash[Symbol, untyped]) -> bool
       def update_object_id_missing?(json)
-        json[:type] == 'Update' && json[:object].is_a?(Hash) && json[:object][:id].blank?
+        return false unless json[:type] == 'Update'
+
+        object = json[:object]
+        return false unless object.is_a?(Hash)
+
+        object[:id].blank?
       end
 
       #: (Fedipub::Activity, Hash[Symbol, untyped]) -> String
